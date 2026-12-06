@@ -6,7 +6,7 @@ API RESTful con **FastAPI**, **SQLModel (SQLite)**, estructuras de datos avanzad
 
 - `app/database.py`: conexión a SQLite (`db.sqlite3`) y sesiones de SQLModel.
 - `app/models.py`: modelos SQLModel/Pydantic para productos (`ProductDB`, `ProductCreate`, `ProductPublic`) y pedidos (`OrderDB`, `OrderCreate`, `OrderUpdate`, `OrderPublic`).
-- `app/structures/bst.py`: `ProductBST` (Árbol Binario de Búsqueda indexado por `id` de producto, con `to_json` / `from_json`).
+- `app/structures/bst.py`: `ProductBST` (Árbol Binario de Búsqueda auto-balanceado AVL indexado por `id` de producto, con `to_json` / `from_json`).
 - `app/structures/linked_list.py`: `OrderLinkedList` (Lista Enlazada para gestionar pedidos, con `to_json` / `from_json`).
 - `app/store.py`: sincronización en memoria entre las estructuras y SQLite + utilidades `json.dumps` / `json.loads`.
 - `app/routers/products.py` y `app/routers/orders.py`: endpoints RESTful.
