@@ -36,6 +36,50 @@ class DataStructuresTestCase(unittest.TestCase):
         self.assertEqual([p.id for p in restored.in_order()], [1, 2, 3])
         self.assertEqual(restored.search(3).price, 250.0)
 
+    def _assert_avl_invariant(self, tree: ProductBST) -> None:
+        def _check(node) -> int:
+            if node is None:
+                return 0
+            left_h = _check(node.left)
+            right_h = _check(node.right)
+            self.assertLessEqual(abs(left_h - right_h), 1)
+            expected_h = 1 + max(left_h, right_h)
+            self.assertEqual(node.height, expected_h)
+            return expected_h
+
+        _check(tree.root)
+
+    def test_product_bst_avl_balancing_on_sequential_and_double_rotations(self) -> None:
+        # Sequential inserts (1..15) would have height 15 in a plain BST; AVL keeps height == 4.
+        seq_tree = ProductBST()
+        for idx in range(1, 16):
+            seq_tree.insert(
+                ProductPublic(id=idx, name=f"P{idx}", description="", price=10.0 * idx, stock=idx)
+            )
+            self._assert_avl_invariant(seq_tree)
+
+        self.assertEqual(seq_tree.height(), 4)
+        self.assertEqual([p.id for p in seq_tree.in_order()], list(range(1, 16)))
+
+        # Update existing node stock without altering structure/balance
+        seq_tree.insert(ProductPublic(id=8, name="P8", description="", price=80.0, stock=99))
+        self._assert_avl_invariant(seq_tree)
+        self.assertEqual(seq_tree.search(8).stock, 99)
+
+        # Left-Right (LR) rotation case: 30 -> 10 -> 20
+        lr_tree = ProductBST()
+        for idx in (30, 10, 20):
+            lr_tree.insert(ProductPublic(id=idx, name=f"P{idx}", description="", price=10.0, stock=1))
+        self.assertEqual(lr_tree.root.product.id, 20)
+        self._assert_avl_invariant(lr_tree)
+
+        # Right-Left (RL) rotation case: 10 -> 30 -> 20
+        rl_tree = ProductBST()
+        for idx in (10, 30, 20):
+            rl_tree.insert(ProductPublic(id=idx, name=f"P{idx}", description="", price=10.0, stock=1))
+        self.assertEqual(rl_tree.root.product.id, 20)
+        self._assert_avl_invariant(rl_tree)
+
     def test_order_linked_list_crud_and_json_roundtrip(self) -> None:
         linked_list = OrderLinkedList()
         o1 = OrderPublic(
