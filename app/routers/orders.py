@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlmodel import Session
 
 from app.database import get_session
@@ -71,7 +71,12 @@ def _build_item_details(merged_items: dict[int, int]) -> tuple[list[OrderItemDet
     return details, round(total, 2)
 
 
-@router.post("", response_model=OrderPublic, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=OrderPublic,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a new order",
+)
 def create_order(
     payload: OrderCreate,
     session: Session = Depends(get_session),
@@ -116,14 +121,26 @@ def create_order(
         return public_order
 
 
-@router.get("", response_model=list[OrderPublic])
-def list_orders() -> list[OrderPublic]:
+@router.get(
+    "",
+    response_model=list[OrderPublic],
+    summary="List all orders",
+    responses={status.HTTP_204_NO_CONTENT: {"description": "No orders available"}},
+)
+def list_orders() -> Union[list[OrderPublic], Response]:
     """List all orders by traversing the linked list."""
     with store.lock:
-        return store.orders.to_list()
+        orders = store.orders.to_list()
+        if not orders:
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        return orders
 
 
-@router.get("/{order_id}", response_model=OrderPublic)
+@router.get(
+    "/{order_id}",
+    response_model=OrderPublic,
+    summary="Get order by ID",
+)
 def get_order_by_id(order_id: int) -> OrderPublic:
     """Retrieve an order by ID from the linked list."""
     with store.lock:
@@ -136,7 +153,11 @@ def get_order_by_id(order_id: int) -> OrderPublic:
         return order
 
 
-@router.put("/{order_id}", response_model=OrderPublic)
+@router.put(
+    "/{order_id}",
+    response_model=OrderPublic,
+    summary="Update an existing order",
+)
 def update_order(
     order_id: int,
     payload: OrderUpdate,
@@ -219,7 +240,10 @@ def update_order(
         return updated_order
 
 
-@router.delete("/{order_id}")
+@router.delete(
+    "/{order_id}",
+    summary="Delete an order",
+)
 def delete_order(
     order_id: int,
     session: Session = Depends(get_session),

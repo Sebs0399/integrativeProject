@@ -1,10 +1,13 @@
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
 
 from fastapi.testclient import TestClient
+import jwt
 from sqlmodel import Session, SQLModel, create_engine
 
+from app.config import settings
 from app.database import get_session
 from app.main import app
 from app.models import OrderItemDetail, OrderPublic, OrderStatus, ProductPublic
@@ -141,16 +144,99 @@ class ApiIntegrationTestCase(unittest.TestCase):
 
         app.dependency_overrides[get_session] = override_get_session
         self.client = TestClient(app)
+        token_resp = self.client.post(
+            "/auth/token",
+            json={"username": settings.auth_username, "password": settings.auth_password},
+        )
+        self.assertEqual(token_resp.status_code, 200)
+        self.auth_headers = {"Authorization": f"Bearer {token_resp.json()['access_token']}"}
 
     def tearDown(self) -> None:
         app.dependency_overrides.clear()
         self.engine.dispose()
         self.temp_dir.cleanup()
 
+    def test_authentication_and_no_content_responses(self) -> None:
+        # Health check remains public
+        self.assertEqual(self.client.get("/").status_code, 200)
+
+        # Missing Bearer token -> 401
+        r_no_auth = self.client.get("/products")
+        self.assertEqual(r_no_auth.status_code, 401)
+        self.assertEqual(self.client.get("/orders").status_code, 401)
+        self.assertEqual(
+            self.client.post("/products", json={"name": "X", "price": 10.0, "stock": 1}).status_code,
+            401,
+        )
+
+        # Invalid credentials on /auth/token -> 401
+        self.assertEqual(
+            self.client.post(
+                "/auth/token",
+                json={"username": "admin", "password": "wrong"},
+            ).status_code,
+            401,
+        )
+
+        # Malformed/invalid signature token -> 401
+        self.assertEqual(
+            self.client.get(
+                "/products",
+                headers={"Authorization": "Bearer invalid.jwt.token"},
+            ).status_code,
+            401,
+        )
+
+        # Expired token -> 401
+        expired_token = jwt.encode(
+            {
+                "sub": "admin",
+                "role": settings.api_role,
+                "exp": int((datetime.now(timezone.utc) - timedelta(minutes=5)).timestamp()),
+            },
+            settings.jwt_secret_key,
+            algorithm=settings.jwt_algorithm,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/products",
+                headers={"Authorization": f"Bearer {expired_token}"},
+            ).status_code,
+            401,
+        )
+
+        # Valid signature but wrong role -> 403 Forbidden
+        wrong_role_token = jwt.encode(
+            {
+                "sub": "guest",
+                "role": "guest",
+                "exp": int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp()),
+            },
+            settings.jwt_secret_key,
+            algorithm=settings.jwt_algorithm,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/products",
+                headers={"Authorization": f"Bearer {wrong_role_token}"},
+            ).status_code,
+            403,
+        )
+
+        # Empty collections with valid token -> 204 No Content
+        r_empty_products = self.client.get("/products", headers=self.auth_headers)
+        self.assertEqual(r_empty_products.status_code, 204)
+        self.assertEqual(r_empty_products.content, b"")
+
+        r_empty_orders = self.client.get("/orders", headers=self.auth_headers)
+        self.assertEqual(r_empty_orders.status_code, 204)
+        self.assertEqual(r_empty_orders.content, b"")
+
     def test_full_product_and_order_lifecycle(self) -> None:
         # 1. Create products
         r1 = self.client.post(
             "/products",
+            headers=self.auth_headers,
             json={"name": "Laptop", "description": "14 inch", "price": 1000.0, "stock": 5},
         )
         self.assertEqual(r1.status_code, 201)
@@ -158,19 +244,21 @@ class ApiIntegrationTestCase(unittest.TestCase):
 
         r2 = self.client.post(
             "/products",
+            headers=self.auth_headers,
             json={"name": "Mouse", "description": "USB-C", "price": 25.0, "stock": 10},
         )
         self.assertEqual(r2.status_code, 201)
         prod2 = r2.json()
 
         # 2. Get product by ID (via BST)
-        r_get_prod = self.client.get(f"/products/{prod1['id']}")
+        r_get_prod = self.client.get(f"/products/{prod1['id']}", headers=self.auth_headers)
         self.assertEqual(r_get_prod.status_code, 200)
         self.assertEqual(r_get_prod.json()["name"], "Laptop")
 
         # 3. Create order (via BST validation + Linked List + JSON items)
         r_order = self.client.post(
             "/orders",
+            headers=self.auth_headers,
             json={
                 "customer_name": "Sebastian",
                 "items": [
@@ -182,16 +270,23 @@ class ApiIntegrationTestCase(unittest.TestCase):
         self.assertEqual(r_order.status_code, 201)
         order = r_order.json()
         self.assertEqual(order["total"], 2050.0)
-        self.assertEqual(self.client.get(f"/products/{prod1['id']}").json()["stock"], 3)
+        self.assertEqual(
+            self.client.get(f"/products/{prod1['id']}", headers=self.auth_headers).json()["stock"],
+            3,
+        )
 
         # 4. Get order by ID and list all orders
-        self.assertEqual(self.client.get(f"/orders/{order['id']}").status_code, 200)
-        orders_list = self.client.get("/orders").json()
+        self.assertEqual(
+            self.client.get(f"/orders/{order['id']}", headers=self.auth_headers).status_code,
+            200,
+        )
+        orders_list = self.client.get("/orders", headers=self.auth_headers).json()
         self.assertEqual(len(orders_list), 1)
 
         # 5. Update order items and status
         r_update = self.client.put(
             f"/orders/{order['id']}",
+            headers=self.auth_headers,
             json={
                 "status": "confirmed",
                 "items": [{"product_id": prod1["id"], "quantity": 1}],
@@ -200,8 +295,14 @@ class ApiIntegrationTestCase(unittest.TestCase):
         self.assertEqual(r_update.status_code, 200)
         self.assertEqual(r_update.json()["total"], 1000.0)
         self.assertEqual(r_update.json()["status"], "confirmed")
-        self.assertEqual(self.client.get(f"/products/{prod1['id']}").json()["stock"], 4)
-        self.assertEqual(self.client.get(f"/products/{prod2['id']}").json()["stock"], 10)
+        self.assertEqual(
+            self.client.get(f"/products/{prod1['id']}", headers=self.auth_headers).json()["stock"],
+            4,
+        )
+        self.assertEqual(
+            self.client.get(f"/products/{prod2['id']}", headers=self.auth_headers).json()["stock"],
+            10,
+        )
 
         # 6. Reload in-memory structures from SQLite to verify persistence + JSON deserialization
         with Session(self.engine) as session:
@@ -209,15 +310,19 @@ class ApiIntegrationTestCase(unittest.TestCase):
         self.assertEqual(len(store.orders), 1)
         self.assertEqual(store.orders.find_by_id(order["id"]).total, 1000.0)
 
-        # 7. Delete order and confirm stock restoration
-        r_delete = self.client.delete(f"/orders/{order['id']}")
+        # 7. Delete order and confirm stock restoration + 204 when empty
+        r_delete = self.client.delete(f"/orders/{order['id']}", headers=self.auth_headers)
         self.assertEqual(r_delete.status_code, 200)
-        self.assertEqual(self.client.get("/orders").json(), [])
-        self.assertEqual(self.client.get(f"/products/{prod1['id']}").json()["stock"], 5)
+        self.assertEqual(self.client.get("/orders", headers=self.auth_headers).status_code, 204)
+        self.assertEqual(
+            self.client.get(f"/products/{prod1['id']}", headers=self.auth_headers).json()["stock"],
+            5,
+        )
 
     def test_order_validation_and_cancellation_stock_restoration(self) -> None:
         r_prod = self.client.post(
             "/products",
+            headers=self.auth_headers,
             json={"name": "Monitor", "description": "4K", "price": 300.0, "stock": 4},
         )
         self.assertEqual(r_prod.status_code, 201)
@@ -226,6 +331,7 @@ class ApiIntegrationTestCase(unittest.TestCase):
         # Unknown product -> 404
         r_missing_prod = self.client.post(
             "/orders",
+            headers=self.auth_headers,
             json={"customer_name": "Ana", "items": [{"product_id": 999, "quantity": 1}]},
         )
         self.assertEqual(r_missing_prod.status_code, 404)
@@ -233,6 +339,7 @@ class ApiIntegrationTestCase(unittest.TestCase):
         # Insufficient stock (duplicate items merged: 3 + 2 = 5 > 4) -> 400
         r_no_stock = self.client.post(
             "/orders",
+            headers=self.auth_headers,
             json={
                 "customer_name": "Ana",
                 "items": [
@@ -242,11 +349,15 @@ class ApiIntegrationTestCase(unittest.TestCase):
             },
         )
         self.assertEqual(r_no_stock.status_code, 400)
-        self.assertEqual(self.client.get(f"/products/{prod_id}").json()["stock"], 4)
+        self.assertEqual(
+            self.client.get(f"/products/{prod_id}", headers=self.auth_headers).json()["stock"],
+            4,
+        )
 
         # Valid order with duplicate product entries merged (2 + 1 = 3)
         r_ok = self.client.post(
             "/orders",
+            headers=self.auth_headers,
             json={
                 "customer_name": "Ana",
                 "items": [
@@ -259,17 +370,33 @@ class ApiIntegrationTestCase(unittest.TestCase):
         order_id = r_ok.json()["id"]
         self.assertEqual(len(r_ok.json()["items"]), 1)
         self.assertEqual(r_ok.json()["items"][0]["quantity"], 3)
-        self.assertEqual(self.client.get(f"/products/{prod_id}").json()["stock"], 1)
+        self.assertEqual(
+            self.client.get(f"/products/{prod_id}", headers=self.auth_headers).json()["stock"],
+            1,
+        )
 
         # Cancelling restores stock, and deleting cancelled order doesn't double-restore
-        r_cancel = self.client.put(f"/orders/{order_id}", json={"status": "cancelled"})
+        r_cancel = self.client.put(
+            f"/orders/{order_id}",
+            headers=self.auth_headers,
+            json={"status": "cancelled"},
+        )
         self.assertEqual(r_cancel.status_code, 200)
-        self.assertEqual(self.client.get(f"/products/{prod_id}").json()["stock"], 4)
+        self.assertEqual(
+            self.client.get(f"/products/{prod_id}", headers=self.auth_headers).json()["stock"],
+            4,
+        )
 
-        r_del = self.client.delete(f"/orders/{order_id}")
+        r_del = self.client.delete(f"/orders/{order_id}", headers=self.auth_headers)
         self.assertEqual(r_del.status_code, 200)
-        self.assertEqual(self.client.get(f"/products/{prod_id}").json()["stock"], 4)
-        self.assertEqual(self.client.get(f"/orders/{order_id}").status_code, 404)
+        self.assertEqual(
+            self.client.get(f"/products/{prod_id}", headers=self.auth_headers).json()["stock"],
+            4,
+        )
+        self.assertEqual(
+            self.client.get(f"/orders/{order_id}", headers=self.auth_headers).status_code,
+            404,
+        )
 
 
 if __name__ == "__main__":
