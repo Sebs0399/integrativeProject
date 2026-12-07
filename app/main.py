@@ -1,11 +1,12 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from sqlmodel import Session
 
 from app.database import create_db_and_tables, engine
-from app.routers import orders, products
+from app.routers import auth, orders, products
+from app.security import require_role_token
 from app.store import store
 
 
@@ -27,11 +28,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.include_router(products.router)
-app.include_router(orders.router)
+app.include_router(auth.router)
+app.include_router(products.router, dependencies=[Depends(require_role_token)])
+app.include_router(orders.router, dependencies=[Depends(require_role_token)])
 
 
-@app.get("/", tags=["Health"])
+@app.get("/", tags=["Health"], summary="API health check")
 def health_check() -> dict[str, object]:
     """Return service status and current item counts in the BST and Linked List."""
     with store.lock:

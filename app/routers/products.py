@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Union
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlmodel import Session
 
 from app.database import get_session
@@ -8,7 +10,12 @@ from app.store import store
 router = APIRouter(prefix="/products", tags=["Products"])
 
 
-@router.post("", response_model=ProductPublic, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ProductPublic,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a new product",
+)
 def create_product(
     payload: ProductCreate,
     session: Session = Depends(get_session),
@@ -25,14 +32,26 @@ def create_product(
         return public_product
 
 
-@router.get("", response_model=list[ProductPublic])
-def list_products() -> list[ProductPublic]:
+@router.get(
+    "",
+    response_model=list[ProductPublic],
+    summary="List all products",
+    responses={status.HTTP_204_NO_CONTENT: {"description": "No products available"}},
+)
+def list_products() -> Union[list[ProductPublic], Response]:
     """List all products sorted by ID via BST in-order traversal."""
     with store.lock:
-        return store.products.in_order()
+        products = store.products.in_order()
+        if not products:
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        return products
 
 
-@router.get("/{product_id}", response_model=ProductPublic)
+@router.get(
+    "/{product_id}",
+    response_model=ProductPublic,
+    summary="Get product by ID",
+)
 def get_product_by_id(product_id: int) -> ProductPublic:
     """Retrieve a single product by ID from the Binary Search Tree."""
     with store.lock:
